@@ -1,0 +1,79 @@
+# ENE Insights V5 — noms, ports, réseau, volume et mots de passe
+name: emo_v5
+
+x-db-env: &db_env
+  DB_HOST: db
+  DB_PORT: "5432"
+  DB_NAME: ${POSTGRES_DB}
+  DB_USER: ${POSTGRES_USER}
+  DB_PASSWORD: ${POSTGRES_PASSWORD}
+  TZ: Africa/Casablanca
+
+services:
+  db:
+    image: postgres:15-alpine
+    container_name: emo_v5_db
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    ports:
+      - "${DB_HOST_PORT:-5445}:5432"
+    volumes:
+      - emo_v5_pgdata:/var/lib/postgresql/data
+    networks:
+      - emo_v5_net
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  # Service ponctuel : dépivote les classeurs Excel et alimente l'entrepôt, puis s'arrête
+  etl:
+    build: .
+    image: emo_v5_app:latest
+    container_name: emo_v5_etl
+    restart: "no"
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      <<: *db_env
+      EMO_DATA_DIR: /data/emo
+      RESET_DB: ${RESET_DB:-0}
+    volumes:
+      - ./documents/stage/emo:/data/emo:ro
+    networks:
+      - emo_v5_net
+    command: ["python", "-m", "etl.load"]
+
+  app:
+    build: .
+    image: emo_v5_app:latest
+    container_name: emo_v5_app
+    restart: unless-stopped
+    depends_on:
+      etl:
+        condition: service_completed_successfully
+    environment:
+      <<: *db_env
+    ports:
+      - "${APP_HOST_PORT:-8515}:8501"
+    networks:
+      - emo_v5_net
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8501/_stcore/health')"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+networks:
+  emo_v5_net:
+    name: emo_v5_net
+    driver: bridge
+
+volumes:
+  emo_v5_pgdata:
+    name: emo_v5_pgdata
